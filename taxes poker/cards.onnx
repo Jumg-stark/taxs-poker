@@ -1,0 +1,2 @@
+pip install ultralytics onnx
+yolo export model=best.pt format=onnx imgsz=640 simplify=True

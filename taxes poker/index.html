@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>德州扑克离线识牌与胜率助手</title>
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0b1117" />
+  <!-- 引入 ONNX Runtime Web（首次联网访问后由 Service Worker 缓存实现离线） -->
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1117; --card-bg: #151f2b; --accent: #10b981;
+      --danger: #ef4444; --text: #f3f4f6; --muted: #9ca3af; --border: #263241;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; padding: 12px; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding-bottom: 40px;
+    }
+    h1 { font-size: 17px; margin: 4px 0 12px; display: flex; justify-content: space-between; align-items: center; }
+    .badge { font-size: 11px; background: #16302b; color: var(--accent); padding: 3px 8px; border-radius: 99px; border: 1px solid var(--accent); }
+    .panel { background: var(--card-bg); border: 1px solid var(--border); border-radius: 14px; padding: 12px; margin-bottom: 12px; }
+    .cam-wrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 10px; overflow: hidden; margin-bottom: 10px; }
+    video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .btn-row { display: flex; gap: 8px; margin-bottom: 8px; }
+    button { flex: 1; border: none; border-radius: 10px; padding: 10px; font-size: 13px; font-weight: 600; color: #fff; background: var(--accent); cursor: pointer; }
+    button.secondary { background: #334155; }
+    button.danger { background: var(--danger); flex: 0.45; }
+    .file-label {
+      display: block; text-align: center; padding: 8px; font-size: 12px;
+      border: 1px dashed #475569; border-radius: 8px; color: #cbd5e1; cursor: pointer; margin-top: 6px;
+    }
+    .section-title { font-size: 12px; color: var(--muted); margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+    .slots { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .slot {
+      width: 52px; height: 72px; border-radius: 8px; border: 2px dashed #3b4b5e;
+      background: #0f1722; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; font-weight: 700; cursor: pointer;
+    }
+    .slot.active { border-style: solid; border-color: var(--accent); }
+    .slot.filled { border-style: solid; border-color: #cbd5e1; background: #f8fafc; color: #0f172a; }
+    .slot.red { color: #dc2626 !important; }
+    .suit-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 6px; }
+    .suit-tab { padding: 6px; text-align: center; border-radius: 8px; background: #1e293b; font-size: 14px; border: 1px solid transparent; cursor: pointer; }
+    .suit-tab.active { border-color: var(--accent); background: #16302b; }
+    .picker-grid { display: grid; grid-template-columns: repeat(13, 1fr); gap: 3px; }
+    .pick-btn { padding: 7px 0; font-size: 12px; font-weight: 700; border-radius: 6px; background: #1e293b; color: #f1f5f9; border: 1px solid #334155; text-align: center; }
+    .pick-btn.used { opacity: 0.25; pointer-events: none; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; margin-top: 10px; }
+    .stat-box { background: #0f1722; border: 1px solid var(--border); border-radius: 10px; padding: 10px 6px; }
+    .stat-val { font-size: 20px; font-weight: 800; }
+    .stat-lbl { font-size: 11px; color: var(--muted); }
+    .win { color: #34d399; } .tie { color: #fbbf24; } .lose { color: #f87171; }
+    .hint { font-size: 12px; color: var(--muted); line-height: 1.4; margin-top: 6px; }
+    .action-status { min-height: 18px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+    .action-status.ready { color: var(--accent); }
+    .action-status.error { color: var(--danger); }
+    .odds-button { width: 100%; margin-top: 4px; font-size: 15px; }
+    .slider-row { display: flex; align-items: center; gap: 10px; font-size: 13px; margin: 8px 0; }
+    input[type="range"] { flex: 1; accent-color: var(--accent); }
+    .hand-name { margin-top: 8px; padding: 8px 10px; background: #0f1722; border-radius: 8px; font-size: 13px; display: flex; justify-content: space-between; }
+  </style>
+</head>
+<body>
+
+  <h1>
+    <span>德州离线识牌胜率</span>
+    <span class="badge" id="modelBadge">模型未加载</span>
+  </h1>
+
+  <!-- 1. 摄像头 + 离线推理 -->
+  <div class="panel">
+    <div class="section-title">
+      <span>1. 后置摄像头 & 本地 ONNX 推理</span>
+      <span id="fpsText">0 ms</span>
+    </div>
+    <div class="cam-wrap">
+      <video id="video" playsinline autoplay muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <div class="btn-row">
+      <button onclick="startCamera()">调用后置摄像头</button>
+      <button class="secondary" onclick="runSingleDetect()">识牌一次</button>
+      <button class="secondary" id="btnAuto" onclick="toggleAutoDetect()">实时检测</button>
+    </div>
+    <div class="action-status" id="cameraStatus">点击“调用后置摄像头”授权并打开摄像头</div>
+    <label class="file-label">
+      点击本地选择扑克牌 <code>.onnx</code> 模型文件（支持完全离线）
+      <input type="file" id="modelFile" accept=".onnx" style="display:none;" onchange="loadModelFromFile(event)" />
+    </label>
+    <div class="hint" id="inferMsg">
+      将同目录下的 <code>cards.onnx</code> 自动加载，或点击上方手动导入你导出的 YOLOv8n 扑克牌模型。检测到 2 张及以上会自动填入并计算胜率。
+    </div>
+  </div>
+
+  <!-- 2. 牌面槽位与手动修正 -->
+  <div class="panel">
+    <div class="section-title">
+      <span>2. 手牌（2张）与公共牌（0–5张）</span>
+      <button class="danger" style="padding:3px 8px; font-size:11px; flex:none;" onclick="clearAll()">清空</button>
+    </div>
+    <div class="section-title"><span>我的手牌</span></div>
+    <div class="slots" id="holeSlots"></div>
+    <div class="section-title"><span>公共牌</span></div>
+    <div class="slots" id="boardSlots"></div>
+    <div class="suit-tabs" id="suitTabs"></div>
+    <div class="picker-grid" id="rankGrid"></div>
+  </div>
+
+  <!-- 3. 蒙特卡洛胜率计算 -->
+  <div class="panel">
+    <div class="section-title">
+      <span>3. 胜率计算（本地蒙特卡洛）</span>
+      <span>2,000 次模拟</span>
+    </div>
+    <div class="slider-row">
+      <span>对手人数：<strong id="oppVal">2</strong> 人</span>
+      <input type="range" id="oppSlider" min="1" max="8" value="2" oninput="document.getElementById('oppVal').textContent=this.value" />
+    </div>
+    <button class="odds-button" onclick="runSimulation()">生成胜率</button>
+    <div class="action-status" id="oddsStatus">请选择两张手牌后生成胜率</div>
+    <div class="hand-name">
+      <span>当前牌型：</span>
+      <strong id="curHandName" style="color:var(--accent)">待选满手牌</strong>
+    </div>
+    <div class="stats">
+      <div class="stat-box"><div class="stat-val win" id="winPct">--%</div><div class="stat-lbl">胜率</div></div>
+      <div class="stat-box"><div class="stat-val tie" id="tiePct">--%</div><div class="stat-lbl">平局</div></div>
+      <div class="stat-box"><div class="stat-val lose" id="losePct">--%</div><div class="stat-lbl">输率</div></div>
+    </div>
+  </div>
+
+  <script>
+    // 注册 Service Worker 实现离线访问
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+    // 52张扑克牌标准类别名（需与你训练的 YOLO 模型 data.yaml 顺序一致）
+    const RANKS = ['2','3','4','5','6','7','8','9','T','J','Q','K','A'];
+    const SUITS = [
+      { id: 's', sym: '♠', name: '黑桃', red: false },
+      { id: 'h', sym: '♥', name: '红桃', red: true },
+      { id: 'd', sym: '♦', name: '方块', red: true },
+      { id: 'c', sym: '♣', name: '梅花', red: false }
+    ];
+    const CLASS_NAMES = [
+      '10c','10d','10h','10s','2c','2d','2h','2s','3c','3d','3h','3s',
+      '4c','4d','4h','4s','5c','5d','5h','5s','6c','6d','6h','6s',
+      '7c','7d','7h','7s','8c','8d','8h','8s','9c','9d','9h','9s',
+      'Ac','Ad','Ah','As','Jc','Jd','Jh','Js','Kc','Kd','Kh','Ks',
+      'Qc','Qd','Qh','Qs'
+    ];
+    const RANK_VAL = { '2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'T':10,'J':11,'Q':12,'K':13,'A':14 };
+    const HAND_NAMES = ['高牌','一对','两对','三条','顺子','同花','葫芦','四条','同花顺','皇家同花顺'];
+
+    const MODEL_SIZE = 640; // YOLOv8 默认输入尺寸
+    let ortSession = null;
+    let stream = null;
+    let autoTimer = null;
+
+    let hole = [null, null];
+    let board = [null, null, null, null, null];
+    let activeSlot = { type: 'hole', idx: 0 };
+    let activeSuit = 's';
+
+    // 尝试自动加载同目录下的 cards.onnx
+    async function tryAutoLoadModel() {
+      try {
+        const res = await fetch('./cards.onnx');
+        if (!res.ok) return;
+        const buf = await res.arrayBuffer();
+        await initOrtSession(buf);
+      } catch (_) {}
+    }
+
+    async function loadModelFromFile(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      document.getElementById('inferMsg').textContent = '正在加载本地模型...';
+      const buf = await file.arrayBuffer();
+      await initOrtSession(buf);
+    }
+
+    async function initOrtSession(arrayBuffer) {
+      try {
+        ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/';
+        ortSession = await ort.InferenceSession.create(arrayBuffer, {
+          executionProviders: ['webgl', 'wasm'] // 优先 GPU 加速，回退 WASM
+        });
+        document.getElementById('modelBadge').textContent = '模型已就绪';
+        document.getElementById('inferMsg').textContent = '离线模型加载成功！点击「开启后置相机」后即可实时识牌。';
+      } catch (err) {
+        document.getElementById('modelBadge').textContent = '加载失败';
+        document.getElementById('inferMsg').textContent = '模型加载失败：' + err.message;
+      }
+    }
+
+    async function startCamera() {
+      const video = document.getElementById('video');
+      const status = document.getElementById('cameraStatus');
+      status.className = 'action-status';
+      status.textContent = '正在请求摄像头权限...';
+      try {
+        if (stream) stream.getTracks().forEach(t => t.stop());
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+        status.className = 'action-status ready';
+        status.textContent = '摄像头已开启';
+      } catch (e) {
+        status.className = 'action-status error';
+        status.textContent = '摄像头开启失败：' + e.message;
+        alert('开启后置摄像头失败：' + e.message);
+      }
+    }
+
+    function toggleAutoDetect() {
+      const btn = document.getElementById('btnAuto');
+      if (autoTimer) {
+        clearInterval(autoTimer);
+        autoTimer = null;
+        btn.textContent = '实时检测';
+        btn.classList.add('secondary');
+      } else {
+        if (!ortSession || !stream) {
+          alert('请先开启摄像头并加载 .onnx 模型');
+          return;
+        }
+        autoTimer = setInterval(runSingleDetect, 450); // 每 450ms 推理一帧
+        btn.textContent = '停止检测';
+        btn.classList.remove('secondary');
+      }
+    }
+
+    // 图像预处理 -> ONNX 推理 -> NMS 后处理 -> 画框 & 填充牌面
+    async function runSingleDetect() {
+      if (!ortSession || !stream) return;
+      const video = document.getElementById('video');
+      const overlay = document.getElementById('overlay');
+      if (video.readyState < 2) return;
+
+      const t0 = performance.now();
+      // 1. 缩放帧至 640x640
+      const tmp = document.createElement('canvas');
+      tmp.width = MODEL_SIZE; tmp.height = MODEL_SIZE;
+      const tCtx = tmp.getContext('2d');
+      tCtx.drawImage(video, 0, 0, MODEL_SIZE, MODEL_SIZE);
+      const imgData = tCtx.getImageData(0, 0, MODEL_SIZE, MODEL_SIZE).data;
+
+      // 2. 转为 Float32 Tensor [1, 3, 640, 640] (RGB 归一化 0-1)
+      const size = MODEL_SIZE * MODEL_SIZE;
+      const input = new Float32Array(3 * size);
+      for (let i = 0; i < size; i++) {
+        input[i] = imgData[i * 4] / 255;
+        input[size + i] = imgData[i * 4 + 1] / 255;
+        input[2 * size + i] = imgData[i * 4 + 2] / 255;
+      }
+      const tensor = new ort.Tensor('float32', input, [1, 3, MODEL_SIZE, MODEL_SIZE]);
+
+      // 3. 本地推理
+      const inputName = ortSession.inputNames[0];
+      const out = await ortSession.run({ [inputName]: tensor });
+      const output = out[ortSession.outputNames[0]]; // YOLOv8 默认 [1, 4+numClasses, 8400]
+
+      const dets = parseYoloV8(output.data, output.dims, 0.45, 0.45);
+      const ms = Math.round(performance.now() - t0);
+      document.getElementById('fpsText').textContent = ms + ' ms';
+
+      // 4. 绘制检测框
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+      const oCtx = overlay.getContext('2d');
+      oCtx.clearRect(0, 0, overlay.width, overlay.height);
+      const sx = overlay.width / MODEL_SIZE;
+      const sy = overlay.height / MODEL_SIZE;
+
+      const foundCards = [];
+      for (const d of dets) {
+        const label = CLASS_NAMES[d.cls] || '?';
+        oCtx.strokeStyle = '#10b981';
+        oCtx.lineWidth = 3;
+        oCtx.strokeRect(d.x1 * sx, d.y1 * sy, (d.x2 - d.x1) * sx, (d.y2 - d.y1) * sy);
+        oCtx.fillStyle = '#10b981';
+        oCtx.font = 'bold 16px sans-serif';
+        oCtx.fillText(`${label} ${(d.score * 100).toFixed(0)}%`, d.x1 * sx, Math.max(18, d.y1 * sy - 6));
+
+        const parsed = parseCardLabel(label);
+        if (parsed && !foundCards.some(c => c.r === parsed.r && c.s === parsed.s)) {
+          foundCards.push(parsed);
+        }
+      }
+
+      // 5. 自动填入（前 2 张作为手牌，其余作为公共牌）
+      if (foundCards.length >= 2) {
+        hole = [foundCards[0], foundCards[1]];
+        board = [null, null, null, null, null];
+        foundCards.slice(2, 7).forEach((c, idx) => board[idx] = c);
+        renderSlots();
+        renderPicker();
+        runSimulation();
+      }
+    }
+
+    function parseYoloV8(data, dims, confThres, iouThres) {
+      const numClasses = dims[1] - 4;
+      const numBoxes = dims[2];
+      const boxes = [];
+      for (let i = 0; i < numBoxes; i++) {
+        let bestCls = -1, bestScore = confThres;
+        for (let c = 0; c < numClasses; c++) {
+          const score = data[(4 + c) * numBoxes + i];
+          if (score > bestScore) { bestScore = score; bestCls = c; }
+        }
+        if (bestCls === -1) continue;
+        const cx = data[0 * numBoxes + i];
+        const cy = data[1 * numBoxes + i];
+        const w = data[2 * numBoxes + i];
+        const h = data[3 * numBoxes + i];
+        boxes.push({
+          x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2,
+          cls: bestCls, score: bestScore
+        });
+      }
+      boxes.sort((a, b) => b.score - a.score);
+      const keep = [];
+      for (const b of boxes) {
+        if (keep.every(k => iou(b, k) < iouThres)) keep.push(b);
+      }
+      return keep;
+    }
+
+    function iou(a, b) {
+      const ix1 = Math.max(a.x1, b.x1), iy1 = Math.max(a.y1, b.y1);
+      const ix2 = Math.min(a.x2, b.x2), iy2 = Math.min(a.y2, b.y2);
+      const iw = Math.max(0, ix2 - ix1), ih = Math.max(0, iy2 - iy1);
+      const inter = iw * ih;
+      const areaA = (a.x2 - a.x1) * (a.y2 - a.y1);
+      const areaB = (b.x2 - b.x1) * (b.y2 - b.y1);
+      return inter / (areaA + areaB - inter + 1e-6);
+    }
+
+    function parseCardLabel(lbl) {
+      if (!lbl || lbl.length < 2) return null;
+      const s = lbl.slice(-1).toLowerCase();
+      let r = lbl.slice(0, -1).toUpperCase();
+      if (r === '10') r = 'T';
+      if (!RANKS.includes(r) || !['s','h','d','c'].includes(s)) return null;
+      return { r, s };
+    }
+
+    // --- UI 与胜率算法 ---
+    function cardStr(c) { return c ? c.r + c.s : ''; }
+    function usedSet() { return new Set([...hole, ...board].filter(Boolean).map(cardStr)); }
+    function renderSlots() {
+      document.getElementById('holeSlots').innerHTML = hole.map((c, i) => makeSlotHTML('hole', i, c)).join('');
+      document.getElementById('boardSlots').innerHTML = board.map((c, i) => makeSlotHTML('board', i, c)).join('');
+    }
+    function makeSlotHTML(type, idx, card) {
+      const isAct = activeSlot.type === type && activeSlot.idx === idx;
+      if (!card) return `<div class="slot ${isAct ? 'active' : ''}" onclick="activeSlot={type:'${type}',idx:${idx}};renderSlots();">+</div>`;
+      const suitObj = SUITS.find(s => s.id === card.s);
+      return `<div class="slot filled ${suitObj.red ? 'red' : ''} ${isAct ? 'active' : ''}" onclick="activeSlot={type:'${type}',idx:${idx}};renderSlots();">
+        <div>${card.r === 'T' ? '10' : card.r}</div><div>${suitObj.sym}</div></div>`;
+    }
+    function renderPicker() {
+      document.getElementById('suitTabs').innerHTML = SUITS.map(s =>
+        `<div class="suit-tab ${activeSuit === s.id ? 'active' : ''}" style="color:${s.red ? '#f87171' : '#e2e8f0'}" onclick="activeSuit='${s.id}';renderPicker();">${s.sym} ${s.name}</div>`
+      ).join('');
+      const used = usedSet();
+      document.getElementById('rankGrid').innerHTML = RANKS.map(r =>
+        `<div class="pick-btn ${used.has(r + activeSuit) ? 'used' : ''}" onclick="pickCard('${r}','${activeSuit}')">${r === 'T' ? '10' : r}</div>`
+      ).join('');
+    }
+    function pickCard(r, s) {
+      if (activeSlot.type === 'hole') hole[activeSlot.idx] = { r, s };
+      else board[activeSlot.idx] = { r, s };
+      const nh = hole.findIndex(x => !x);
+      if (nh !== -1) activeSlot = { type: 'hole', idx: nh };
+      else { const nb = board.findIndex(x => !x); if (nb !== -1) activeSlot = { type: 'board', idx: nb }; }
+      renderSlots(); renderPicker(); updateCurrentHandName();
+    }
+    function clearAll() {
+      hole = [null, null]; board = [null, null, null, null, null]; activeSlot = { type: 'hole', idx: 0 };
+      document.getElementById('curHandName').textContent = '待选满手牌';
+      document.getElementById('oddsStatus').className = 'action-status';
+      document.getElementById('oddsStatus').textContent = '请选择两张手牌后生成胜率';
+      ['winPct','tiePct','losePct'].forEach(id => document.getElementById(id).textContent = '--%');
+      renderSlots(); renderPicker();
+    }
+    function evaluateCards(cards) {
+      const countByVal = {}, bySuit = { s:[], h:[], d:[], c:[] };
+      for (const c of cards) {
+        const v = RANK_VAL[c.r];
+        countByVal[v] = (countByVal[v] || 0) + 1;
+        bySuit[c.s].push(v);
+      }
+      const uniqueDesc = Object.keys(countByVal).map(Number).sort((a,b) => b-a);
+      const findStraight = arr => {
+        const s = new Set(arr); if (s.has(14)) s.add(1);
+        const list = [...s].sort((a,b) => b-a);
+        for (let i = 0; i <= list.length - 5; i++) if (list[i] - list[i+4] === 4) return list[i];
+        return 0;
+      };
+      for (const k of ['s','h','d','c']) {
+        if (bySuit[k].length >= 5) {
+          const fv = bySuit[k].sort((a,b) => b-a);
+          const sf = findStraight(fv);
+          return sf ? { rank: sf === 14 ? 9 : 8, tie: [sf] } : { rank: 5, tie: fv.slice(0,5) };
+        }
+      }
+      const groups = Object.entries(countByVal).map(([v,c]) => ({ v:+v, c })).sort((a,b) => b.c-a.c || b.v-a.v);
+      if (groups[0].c === 4) return { rank: 7, tie: [groups[0].v, uniqueDesc.find(v => v !== groups[0].v)] };
+      if (groups[0].c === 3 && groups[1] && groups[1].c >= 2) return { rank: 6, tie: [groups[0].v, groups[1].v] };
+      const st = findStraight(uniqueDesc);
+      if (st) return { rank: 4, tie: [st] };
+      if (groups[0].c === 3) return { rank: 3, tie: [groups[0].v, ...uniqueDesc.filter(v => v !== groups[0].v).slice(0,2)] };
+      if (groups[0].c === 2 && groups[1] && groups[1].c === 2) return { rank: 2, tie: [groups[0].v, groups[1].v, uniqueDesc.find(v => v !== groups[0].v && v !== groups[1].v)] };
+      if (groups[0].c === 2) return { rank: 1, tie: [groups[0].v, ...uniqueDesc.filter(v => v !== groups[0].v).slice(0,3)] };
+      return { rank: 0, tie: uniqueDesc.slice(0,5) };
+    }
+    function compareHands(a, b) {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      for (let i = 0; i < Math.min(a.tie.length, b.tie.length); i++) if (a.tie[i] !== b.tie[i]) return a.tie[i] - b.tie[i];
+      return 0;
+    }
+    function updateCurrentHandName() {
+      if (hole[0] && hole[1]) {
+        const res = evaluateCards([...hole, ...board].filter(Boolean));
+        document.getElementById('curHandName').textContent = HAND_NAMES[res.rank];
+      }
+    }
+    function runSimulation() {
+      const oddsStatus = document.getElementById('oddsStatus');
+      if (!hole[0] || !hole[1]) {
+        oddsStatus.className = 'action-status error';
+        oddsStatus.textContent = '请先选择两张手牌';
+        return;
+      }
+      const numOpp = +document.getElementById('oppSlider').value;
+      const knownBoard = board.filter(Boolean);
+      const used = usedSet();
+      const deck = [];
+      for (const s of SUITS) for (const r of RANKS) if (!used.has(r + s.id)) deck.push({ r, s: s.id });
+      const ITER = 2000, needBoard = 5 - knownBoard.length;
+      let wins = 0, ties = 0, losses = 0;
+      for (let i = 0; i < ITER; i++) {
+        const d = deck.slice();
+        const draw = needBoard + numOpp * 2;
+        for (let j = 0; j < draw; j++) {
+          const k = j + Math.floor(Math.random() * (d.length - j));
+          const t = d[j]; d[j] = d[k]; d[k] = t;
+        }
+        const simBoard = knownBoard.concat(d.slice(0, needBoard));
+        const myEval = evaluateCards(hole.concat(simBoard));
+        let best = 1;
+        for (let o = 0; o < numOpp; o++) {
+          const c = compareHands(myEval, evaluateCards([d[needBoard + o*2], d[needBoard + o*2 + 1]].concat(simBoard)));
+          if (c < 0) { best = -1; break; }
+          if (c === 0) best = 0;
+        }
+        if (best === 1) wins++; else if (best === 0) ties++; else losses++;
+      }
+      document.getElementById('winPct').textContent = (wins / ITER * 100).toFixed(1) + '%';
+      document.getElementById('tiePct').textContent = (ties / ITER * 100).toFixed(1) + '%';
+      document.getElementById('losePct').textContent = (losses / ITER * 100).toFixed(1) + '%';
+      oddsStatus.className = 'action-status ready';
+      oddsStatus.textContent = `已完成 ${ITER.toLocaleString()} 次模拟（${numOpp} 位对手）`;
+      updateCurrentHandName();
+    }
+
+    renderSlots(); renderPicker(); tryAutoLoadModel();
+  </script>
+</body>
+</html>
